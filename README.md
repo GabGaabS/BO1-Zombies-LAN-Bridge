@@ -23,11 +23,26 @@ Une annonce peut faire apparaître un salon même si l’hôte refuse la connexi
 
 Les [travaux sur la découverte dans Black Ops II](https://github.com/Arturox4/bo2-ps5-crossplay-research/blob/main/docs/FINDINGS.md#41-game-discovery) ont orienté les essais de diffusion et d’annonce de l’adresse. La gestion du dernier octet ci-dessus concerne Black Ops Zombies.
 
+## Choisir où héberger le salon
+
+**PC hôte avec Amis.** Démarrer Plutonium en ligne et rester dans le salon privé Zombies avant la première manche. Le [mode LAN de Plutonium](https://plutonium.pw/docs/game-features/command-line/lan/) désactive les services du compte. Laisser le jeu gérer les invitations et faire tourner la passerelle dans un processus séparé. Pour le premier essai, garder le profil standard sans charger de mod de menu. Plutonium [vérifie le mod actif à la connexion](https://plutonium.pw/docs/changelog/#r4837).
+
+**Serveur dédié et Debian.** Un serveur de jeu dédié est une autre cible d’essai. Debian peut observer les diffusions sur le même réseau ou héberger le relais. La recherche vise directement une [adresse de diffusion IPv4](https://www.rfc-editor.org/rfc/rfc919.html) sans résoudre de nom. Changer les DNS de la console ne redirige donc pas cette recherche vers un serveur distant. Vérifier séparément si le dédié répond aux demandes de session et si un client peut effectivement le rejoindre.
+
 ## Vérifier l’entrée dans le salon
 
 Garder le PC dans le salon privé sans lancer la carte. Comparer un accès direct et un relais limité aux deux appareils. Dans le second cas, vérifier les deux extrémités avant de confirmer l’adresse du relais, puis transporter les messages intacts dans les deux sens. Garder la même adresse de retour pendant l’essai. Arrêter si l’hôte change ou quitte le salon.
 
 Vérifier séparément que la console sélectionne le salon, que le client PC répond et que les deux jeux acceptent la session. Si l’un des jeux répète la même demande, vérifier les diagnostics officiels avant d’attribuer l’échec à une version ou à un réglage. Ne pas inventer d’identité ni de données d’authentification.
+
+### Comparer les trajets
+
+1. Essayer une annonce qui désigne directement le port du jeu hôte. Dès la sélection, la passerelle ne voit plus les échanges entre les jeux.
+2. Pour isoler le rôle de l’adressage, comparer un relais qui contacte le jeu sur la boucle locale avec un relais qui réutilise le même port et la même adresse privée du PC dans les deux sens. Garder la carte et l’occupation inchangées. Ne transmettre que les messages des deux extrémités prévues et les laisser intacts.
+3. Comparer les étapes visibles et les seules catégories de diagnostic que le jeu fournit. Un journal silencieux ne permet pas de dire si la demande a été examinée. Une différence de séquence mérite une vérification sur les deux écrans.
+4. Refaire le contrôle avec un ami PC déjà présent dans le salon. Confirmer l’occupation affichée avant de générer la nouvelle fiche. Les places d’une ancienne sauvegarde et le statut en ligne d’un ami ne permettent pas de compter les joueurs présents.
+
+Ces contrôles sont expérimentaux. La [fiche PlayStation](https://store.playstation.com/fr-fr/concept/10017657) annonce le jeu entre générations PlayStation et exclut la prise en charge du multijoueur avec les autres plateformes.
 
 ## Valider le mod côté hôte
 
