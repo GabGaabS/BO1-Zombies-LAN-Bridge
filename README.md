@@ -24,7 +24,9 @@ Sur le PC, l’analyse statique de T5 relie `RefreshServers` à la commande `loc
 
 **Contrôle en jeu.** Un menu de test isolé a exécuté une seule fois `uiScript RefreshServers` en mode LAN. La source est restée à 0. Après l’action, `ui_lastServerRefresh_0` indiquait la minute du test. Pendant les 70 secondes qui ont couvert le repos et l’actualisation, le Debian n’a vu aucune diffusion du PC sur les mêmes ports. Ce résultat confirme le passage dans le menu. Il ne permet pas de savoir si un paquet a quitté le PC.
 
-**Prochain essai.** Comparer les compteurs de diffusion sur le PC émetteur et sur le Debian pendant la même actualisation. Si le PC émet une recherche, vérifier si l’hôte la reçoit et publie le salon. Une entrée dans la liste doit ensuite conduire à une demande de groupe et à deux joueurs visibles sur les deux écrans avant de charger Kino.
+**Deuxième actualisation avec Windows et Debian.** L’heure de recherche a changé dans le jeu. PktMon, limité aux compteurs des interfaces réseau, n’a affiché aucune ligne de trafic pour les diffusions UDP filtrées. Le Debian n’a vu aucune diffusion correspondante pendant sa deuxième fenêtre de 70 secondes. Aucun paquet n’a été enregistré.
+
+**Prochain contrôle.** Vérifier les deux compteurs avec une diffusion témoin connue. Sans ce témoin, on ne peut pas exclure une limite de mesure. Le test ne couvrait ni les échanges directs ni les autres ports. L’entrée dans un groupe LAN reste à démontrer avec deux joueurs visibles sur les deux écrans avant de charger Kino.
 
 ### Séparer les trois étapes
 
@@ -100,7 +102,9 @@ Static analysis of the PC game links `RefreshServers` to `localservers` for sour
 
 **In-game check.** An isolated test menu ran `uiScript RefreshServers` once in LAN mode. The source stayed at 0. After the action, `ui_lastServerRefresh_0` showed the minute of the test. During the 70 seconds covering idle time and the refresh, Debian saw no broadcasts from the PC on the same ports. This confirms that the menu action ran. Whether a packet left the PC remains unknown.
 
-**Next test.** Compare broadcast counts on the sending PC and the Debian observer during the same refresh. If the PC sends a search, check whether the host receives it and publishes a listing. Selecting an entry should then produce a party request and two players on both screens before Kino loads.
+**Second refresh with Windows and Debian.** The in-game refresh time changed. PktMon ran in network adapter counters-only mode and showed no traffic rows for the filtered UDP broadcasts. Debian saw no matching broadcasts during its second 70-second window. No packets were saved.
+
+**Next check.** Verify both counters with a known control broadcast. Until then, a measurement limitation remains possible. The test did not cover direct traffic or other ports. LAN party admission still requires both players to appear on both screens before Kino loads.
 
 ### What counts as success?
 
