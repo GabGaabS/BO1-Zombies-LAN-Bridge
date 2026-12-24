@@ -1,0 +1,27 @@
+# Local experiments and generated game files
+.lan-bridge-local/
+__pycache__/
+*.pyc
+*.log
+*.etl
+*.pcap*
+*.jsonl
+*.dmp
+*.zip
+*.exe
+*.ff
+*.iwd
+*.pkg
+*.dll
+*.bin
+*.pem
+*.key
+*.pub
+id_ed25519*
+.env*
+*.local
+*.local.*
+/Kino-Portable*
+/Choisir-Kino-*.cmd
+/players/
+/profiles/

@@ -1,0 +1,3 @@
+* text=auto eol=lf
+*.cmd text eol=crlf
+tools/lan_bridge/lan_menu/description.txt text eol=lf
