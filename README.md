@@ -2,6 +2,8 @@
 
 **PC ↔ PS5 · Kino der Toten · Expérimental / Experimental · 26 décembre 2026**
 
+Si qqn a une IA locale ou un abonnement Claude qui veut bien contourner le bad_security_id, go, mais Codex bloque et ça me saoul
+
 [Résultats et blocages](docs/RESULTATS.md) · [Mesures CSV](docs/mesures-udp.csv) · [Carnet complet](docs/lan-crossplay.md) · [English](#english) · [Reproduire / Reproduce](docs/REPRODUCE.md)
 
 ## Français
@@ -55,8 +57,3 @@ The demos use synthetic inputs. Some tests use temporary local UDP sockets. Live
 
 **Privacy.** Use a trusted private LAN. Some diagnostics create sensitive local files. Optional log transfer helpers are excluded from the diagnostic archive. [Report results](https://github.com/GabGaabS/BO1-Zombies-LAN-Bridge/issues/new?template=lan-result.md) with versions, steps and anonymized counts only. Keep logs, traces, addresses, identities, session data and game assets private.
 
-## Notices
-
-La [version initiale du dépôt](https://github.com/GabGaabS/BO1-Zombies-LAN-Bridge/tree/49c0259646020c1ab3372d66f4e401dd6985cbc2) conserve sa notice [MIT](LICENSE). Les sources et notes importées de [T5 Zombies Resume](https://github.com/GabGaabS/T5-Zombies-Resume) conservent leur notice [MITNC-1.0](LICENSE-MITNC).
-
-The original snapshot retains its MIT notice. The imported T5 Zombies Resume materials retain their separate MITNC-1.0 notice.
