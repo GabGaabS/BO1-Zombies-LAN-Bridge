@@ -101,7 +101,8 @@ def with_sync(launcher, sync):
     ))
 
 
-def build_pack(dest: Path, zone: bytes, bindings: bytes, configs: dict[str, bytes], *, sync=None):
+def build_pack(dest: Path, zone: bytes, bindings: bytes, configs: dict[str, bytes], *,
+               sync=None, with_counter=False):
     """Create a new archive. The guest does not need the Python generator."""
     if not zone.startswith(b"IWffu100\xd9\x01\x00\x00") or not bindings:
         raise ValueError("Missing T5 zone or launcher bindings")
@@ -122,12 +123,15 @@ def build_pack(dest: Path, zone: bytes, bindings: bytes, configs: dict[str, byte
     launcher = launcher.replace("__COUNT__", str(len(records)))
     content = "\r\n".join([*launcher.splitlines(), *records, ""]).encode("ascii")
     with ZipFile(dest, "x", ZIP_DEFLATED) as archive:
+        scripts = {}
         if sync is not None:
             archive.writestr("Kino-Sync.cmd", sync)
-            for name, template in (("Kino-Associer.cmd", "pair.cmd"), ("Kino-Envoyer.cmd", "send.cmd"),
-                                   ("Kino-Compteur.cmd", "Kino-Compteur.cmd")):
-                body = (HERE / template).read_text(encoding="ascii").replace("\n", "\r\n")
-                archive.writestr(name, body.encode("ascii"))
+            scripts = {"Kino-Associer.cmd": "pair.cmd", "Kino-Envoyer.cmd": "send.cmd"}
+        if with_counter or sync is not None:
+            scripts["Kino-Compteur.cmd"] = "Kino-Compteur.cmd"
+        for name, template in scripts.items():
+            body = (HERE / template).read_text(encoding="ascii").replace("\n", "\r\n")
+            archive.writestr(name, body.encode("ascii"))
         archive.writestr("Kino-Portable.cmd", content)
         archive.writestr("Kino-Journal.cmd", journal_tool(launcher))
         archive.writestr("description.txt", desc)

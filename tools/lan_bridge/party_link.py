@@ -11,10 +11,16 @@ else:
 def outcome(report):
     """Separate what the relay saw from what it forwarded. Never infer admission."""
     transport = report["transport"]
-    rejected = report.get("unforwarded_reply", {})
-    errors = [row["session_error"] for row in [*report.get("headers", ()), rejected]
-              if "session_error" in row]
-    if "bad_security_id" in errors:
+    rows = report.get("headers", [])
+
+    def host_rejection(row):
+        return row.get("direction") == "to_console" and row.get("session_error") == "bad_security_id"
+
+    # headers records completed sends. The first reply can be observed but withheld.
+    # Never infer a status from sizes, retries or the number of Windows reads.
+    forwarded = sum(host_rejection(row) for row in rows)
+    withheld = int(host_rejection(report.get("unforwarded_reply", {})))
+    if forwarded or withheld:
         stage = "bad_security_id"
     elif transport["first_reply_rejected"]:
         stage = ("host_disconnect" if report.get("reply_kind") == "direct_disconnect"
@@ -35,17 +41,20 @@ def outcome(report):
     else:
         # Only the first copy participates in the comparison of handshake turns.
         skipped = transport.get("forwarded_retries", 0)
-        rows = report.get("headers", [])
         transcript = {**report, "headers": rows[:1] + rows[1 + skipped:]}
         stage = private_lobby.diagnostic({"listings": 1, "relay": transcript,
                                           "association_request": True})["stage"]
-    return {
+    result = {
         "stage": stage, "stop": report["stop"],
         "to_pc": report["to_pc"], "to_console": report["to_console"],
         "late_address_checks": report.get("late_address_checks", 0),
         "peak_check_ms": report.get("peak_check_ms"),
+        **({"timing": report["timing"]} if "timing" in report else {}),
         "transport": transport,
     }
+    if forwarded or withheld:
+        result["bad_security_id"] = {"forwarded": forwarded, "not_forwarded": withheld}
+    return result
 
 
 class PartyLink:

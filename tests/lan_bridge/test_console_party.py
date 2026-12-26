@@ -55,6 +55,136 @@ class ConsolePartyTests(unittest.TestCase):
         for secret in (HOST, GUEST, LABEL, "PRIVATE", IDENT.decode(), INVITE.decode()):
             self.assertNotIn(secret, self.out.getvalue())
 
+    def test_receive_trial_waits_for_calibration_before_any_announcement(self):
+        sender = MagicMock()
+        sender.__enter__.return_value = sender
+        sender.getsockname.return_value = ("127.0.0.1", 51002)
+        self.sockets.side_effect = [sender]
+        with patch.object(pick, "os") as platform, \
+                patch.object(pick.socket, "SO_EXCLUSIVEADDRUSE", 4, create=True), \
+                patch.object(pick, "wait_for_observer", side_effect=ValueError("not ready")) as wait, \
+                patch.object(pick, "console_trial") as trial:
+            platform.name = "nt"
+            with self.assertRaisesRegex(ValueError, "not ready"):
+                pick.console_receive_trial(*ARGS)
+            wait.assert_called_once_with(51002)
+            trial.assert_not_called()
+        sender.bind.assert_called_once_with(("127.0.0.1", 0))
+        sender.__exit__.assert_called_once()
+        sender.sendto.assert_not_called()
+
+    def test_receive_trial_passes_same_sender_and_deadline(self):
+        sender = MagicMock()
+        sender.__enter__.return_value = sender
+        sender.getsockname.return_value = ("127.0.0.1", 51002)
+        self.sockets.side_effect = [sender]
+        with patch.object(pick, "os") as platform, \
+                patch.object(pick.socket, "SO_EXCLUSIVEADDRUSE", 4, create=True), \
+                patch.object(pick, "wait_for_observer", return_value=110), \
+                patch.object(pick, "console_trial") as trial:
+            platform.name = "nt"
+            pick.console_receive_trial(*ARGS)
+            trial.assert_called_once_with(*ARGS, loopback=True, allow_retries=True,
+                                          observer_socket=sender, deadline=110)
+        sender.__exit__.assert_called_once()
+
+    def test_receive_control_checks_one_local_reply_without_announcement(self):
+        peer = ("127.0.0.1", pick.PORT)
+        sender = self.route
+        sender.getsockname.return_value = ("127.0.0.1", 51002)
+        sender.recvfrom.return_value = (pick.settings_prefix(LABEL), peer)
+        with patch.object(pick, "os") as platform, \
+                patch.object(pick.socket, "SO_EXCLUSIVEADDRUSE", 4, create=True), \
+                patch.object(pick, "wait_for_observer", return_value=110), \
+                patch.object(pick, "console_trial") as trial:
+            platform.name = "nt"
+            pick.main([*ARGS[:3], "--receive-control", LABEL])
+            trial.assert_not_called()
+        sender.sendto.assert_called_once_with(pick.lobby.REQUEST, peer)
+        self.fresh.assert_not_called()
+        self.assertIn("connectRes reçu", self.out.getvalue())
+
+    def prepare_pair(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        stack.enter_context(patch.object(pick, "os")).name = "nt"
+        stack.enter_context(patch.object(pick.socket, "SO_EXCLUSIVEADDRUSE", 4, create=True))
+        self.owner = stack.enter_context(patch.object(pick, "pair_owner", return_value=91))
+        self.ready = stack.enter_context(patch.object(pick, "wait_for_observer", return_value=110))
+        self.route.getsockname.return_value = ("127.0.0.1", 51002)
+        self.lan.getsockname.return_value = ("127.0.0.1", 51003)
+        self.lan.recvfrom.return_value = pick.settings_prefix(LABEL), ("127.0.0.1", pick.PORT)
+        self.route.recvfrom.side_effect = socket.timeout
+
+    def test_pair_requires_control_and_sends_only_one_local_request_per_source(self):
+        self.prepare_pair()
+        pick.main([*ARGS[:2], "--receive-pair", LABEL])
+        self.ready.assert_called_once_with(51002, 51003)
+        for sock, port in ((self.lan, 28964), (self.route, 3074)):
+            sock.bind.assert_called_once_with(("127.0.0.1", 0))
+            sock.sendto.assert_called_once_with(pick.lobby.REQUEST, ("127.0.0.1", port))
+        self.assertIn("aucun retour", self.out.getvalue())
+        self.checked.assert_not_called()
+        self.fresh.assert_not_called()
+
+    def test_pair_stops_on_bad_control(self):
+        self.prepare_pair()
+        self.lan.recvfrom.return_value = pick.settings_prefix("Kino-00112233"), ("127.0.0.1", pick.PORT)
+        with self.assertRaises(ValueError):
+            pick.paired_receive_control(*ARGS[:2], LABEL)
+        self.route.sendto.assert_not_called()
+
+    def test_console_witness_reserves_trial_only_for_console_messages(self):
+        self.prepare_pair()
+        with patch.object(pick, "console_trial") as trial:
+            pick.main([*ARGS[:3], "--console-witness", LABEL])
+            trial.assert_called_once_with(*ARGS, loopback=True, allow_retries=True,
+                                          observer_socket=self.route, deadline=110)
+        self.ready.assert_called_once_with(51002, 51003)
+        self.lan.sendto.assert_called_once_with(pick.lobby.REQUEST, ("127.0.0.1", 28964))
+        self.route.sendto.assert_not_called()
+
+    def test_console_witness_requires_matching_control_endpoint_before_discovery(self):
+        self.prepare_pair()
+        self.lan.recvfrom.return_value = pick.settings_prefix(LABEL), ("127.0.0.1", 3074)
+        with patch.object(pick, "console_trial") as trial, self.assertRaises(ValueError):
+            pick.paired_receive_control(*ARGS[:2], LABEL, console=GUEST)
+        trial.assert_not_called()
+        self.route.sendto.assert_not_called()
+
+    def test_pair_rechecks_game_owner_between_ports(self):
+        self.prepare_pair()
+        self.owner.side_effect = [91, 91, 92]
+        with self.assertRaises(ValueError):
+            pick.paired_receive_control(*ARGS[:2], LABEL)
+        self.lan.sendto.assert_called_once()
+        self.route.sendto.assert_not_called()
+
+    def test_pair_expired_observer_sends_nothing(self):
+        self.prepare_pair()
+        self.ready.return_value = 0
+        with self.assertRaises(ValueError):
+            pick.paired_receive_control(*ARGS[:2], LABEL)
+        self.lan.sendto.assert_not_called()
+        self.route.sendto.assert_not_called()
+
+    def test_receive_control_rejects_another_endpoint_or_lobby(self):
+        peer = ("127.0.0.1", pick.PORT)
+        for reply, source in ((pick.settings_prefix(LABEL), ("127.0.0.1", 3074)),
+                              (pick.settings_prefix("Kino-00112233"), peer)):
+            sender = MagicMock()
+            sender.__enter__.return_value = sender
+            sender.getsockname.return_value = ("127.0.0.1", 51002)
+            sender.recvfrom.return_value = (reply, source)
+            self.sockets.side_effect = [sender]
+            with patch.object(pick, "os") as platform, \
+                    patch.object(pick.socket, "SO_EXCLUSIVEADDRUSE", 4, create=True), \
+                    patch.object(pick, "wait_for_observer", return_value=110):
+                platform.name = "nt"
+                with self.assertRaises(ValueError):
+                    pick.console_receive_trial(*ARGS, control_only=True)
+        self.fresh.assert_not_called()
+
     def test_only_discovery_version_and_route_change(self):
         frame = pick.console_listing(listing(), HOST)
         self.assertEqual(len(frame), 260)
@@ -216,6 +346,13 @@ class ConsolePartyTests(unittest.TestCase):
             self.fresh.side_effect = FRESH
             session.recvfrom.side_effect = [(probe, client), (start, client), (reply, (HOST, 3074))]
 
+            def verify_host(*_):
+                with log.open("ab") as stream:
+                    stream.write(b"Received connectReq from PRIVATE\n")
+                return LABEL
+
+            self.checked.side_effect = verify_host
+
             def wait_for_host(*_):
                 if select.call_count > 1:
                     return [], [], []
@@ -236,6 +373,10 @@ class ConsolePartyTests(unittest.TestCase):
             self.assertIn("join_received", self.out.getvalue())
             self.assertNotIn("member_accepted", self.out.getvalue())
             self.assertIn("peak_check_ms", self.out.getvalue())
+            # Only the address check and both transfers occur after the listing.
+            self.assertIn("'host_checks_ok': 3", self.out.getvalue())
+            self.assertIn("'unattributed_connect_req_lines': 3", self.out.getvalue())
+            self.assertNotIn("direct_received", self.out.getvalue())
 
     def test_loopback_only_changes_the_pc_hop(self):
         context = MagicMock()
@@ -261,3 +402,37 @@ class ConsolePartyTests(unittest.TestCase):
         native.sendto.assert_called_once_with(start, ("127.0.0.1", 3074))
         endpoint.bind.assert_called_once_with((HOST, 0))
         self.assertIn("host_replied", self.out.getvalue())
+
+    def test_switched_transport_keeps_session_opaque_and_checks_owner_on_every_transfer(self):
+        client = (GUEST, 3074)
+        dest = IPv4Address(HOST).packed + (52001).to_bytes(2, "little")
+        probe = b"\x0d\x02\x00" + bytes(14) + IPv4Address(GUEST).packed + PORT + dest
+        start = b"\x01\x02" + bytes(14)
+        sender, endpoint = MagicMock(), MagicMock()
+        sender.family, sender.type = socket.AF_INET, socket.SOCK_DGRAM
+        sender.getsockname.return_value = ("127.0.0.1", 51002)
+        sender.getpeername.side_effect = OSError("not connected")
+        endpoint.getsockname.return_value = (HOST, 52001)
+        endpoint.sendto.side_effect = lambda data, peer: len(data)
+        endpoint.recvfrom.side_effect = [(probe, client), (start, client)]
+        for sock in (sender, endpoint, self.route, self.lan):
+            sock.__enter__.return_value = sock
+        self.sockets.side_effect = [sender, endpoint, self.route, self.lan]
+        with patch.object(pick, "os") as platform, \
+                patch.object(pick.socket, "SO_EXCLUSIVEADDRUSE", 4, create=True), \
+                patch.object(pick, "wait_for_observer", return_value=110), \
+                patch("tools.lan_bridge.lan_menu.host_transport.TransportCheck") as guard, \
+                patch.object(pick.private_lobby.select, "select", return_value=([], [], [])), \
+                patch.object(pick.party_events, "begin"), patch.object(pick.party_events, "finish_console_trial"):
+            platform.name = "nt"
+            pick.main([*ARGS[:3], "--console-switch", LABEL])
+        guard.return_value.wait.assert_called_once_with(endpoint, 95)
+        self.assertEqual(guard.return_value.check.call_count, 2)
+        self.assertEqual(self.checked.call_count, 2)  # initial host and discovery, before the switch
+        sender.sendto.assert_called_once_with(start, ("127.0.0.1", 3074))
+        endpoint.sendto.assert_called_once_with(b"\x0c" + probe[1:], client)
+
+    def test_switched_transport_never_runs_without_the_observer(self):
+        with self.assertRaisesRegex(ValueError, "témoin Windows"):
+            pick.console_trial(*ARGS, loopback=True, allow_retries=True, transport=MagicMock())
+        self.sockets.assert_not_called()

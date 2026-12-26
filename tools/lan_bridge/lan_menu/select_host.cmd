@@ -15,8 +15,9 @@ if not "%errorlevel%"=="1" exit /b 0
   " $net=@(Get-NetIPAddress -IPAddress $src.IPAddressToString -AddressFamily IPv4 -ErrorAction SilentlyContinue);" ^
   " if($net.Count -ne 1 -or $net[0].PrefixLength -ne 24 -or $net[0].AddressState -ne 'Preferred'){throw 'Adresse du portable ou masque different.'};" ^
   " $exe=Join-Path $env:LOCALAPPDATA 'Plutonium\bin\plutonium-bootstrapper-win32.exe';" ^
-  " $game=@(Get-Process -Name 'plutonium-bootstrapper-win32' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe -and $_.MainWindowTitle -eq 'Plutonium T5 Co-Op (r5369) (LAN)' });" ^
-  " if($game.Count -ne 1){throw 'Garde une seule fenetre T5 Co-Op r5369 LAN ouverte.'};" ^
+  " $titles=@('Plutonium T5 Co-Op (r5369) (LAN)','Plutonium T5 Co-Op (r5417) (LAN)');" ^
+  " $game=@(Get-Process -Name 'plutonium-bootstrapper-win32' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe -and $_.MainWindowTitle -cin $titles });" ^
+  " if($game.Count -ne 1){throw 'Garde une seule fenetre T5 Co-Op LAN ouverte (r5369 ou r5417).'};" ^
   " $ports=@(Get-NetUDPEndpoint -OwningProcess $game[0].Id | Select-Object -ExpandProperty LocalPort);" ^
   " if($ports -notcontains 28964){throw 'Ouvre le profil Kino-Portable du pack Debian.'};" ^
   " function Read-KinoReply([string]$verb){" ^

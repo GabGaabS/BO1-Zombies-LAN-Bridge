@@ -85,6 +85,30 @@ class PartyLinkTests(unittest.TestCase):
                 self.assertEqual(result["stage"], expected)
                 self.assertEqual(result["to_console"], [])
                 self.assertNotIn("PRIVATE", str(result))
+                if expected == "bad_security_id":
+                    self.assertEqual(result["bad_security_id"], {"forwarded": 0, "not_forwarded": 1})
+                else:
+                    self.assertNotIn("bad_security_id", result)
+
+    def test_only_count_explicit_host_rejections_in_forwarded_summary(self):
+        # Sanitized rows only. A matching length or a repeated reply is not a status.
+        request = {"direction": "to_pc", "size": 189, "header": "0302", "same_as_previous": True}
+        reply = {"direction": "to_console", "size": 15, "header": "0502", "same_as_previous": True}
+        report = {"stop": "duration", "to_pc": [16] + [189] * 6, "to_console": [38] + [15] * 6,
+                  "transport": {"first_reply_rejected": 0, "host_received": 7},
+                  "headers": [{"direction": "to_pc", "size": 16, "header": "0102"},
+                              {"direction": "to_console", "size": 38, "header": "0202"}]
+                             + [request, reply] * 6}
+        report["headers"][2] = dict(request, session_error="bad_security_id")
+        report["headers"][3] = dict(reply, session_error="unknown")
+        self.assertEqual(outcome(report)["stage"], "repeated_pair")
+        self.assertNotIn("bad_security_id", outcome(report))
+        for i in range(3, len(report["headers"]), 2):
+            report["headers"][i] = dict(reply, session_error="bad_security_id")
+            result = outcome(report)
+            self.assertEqual(result["stage"], "bad_security_id")
+            self.assertEqual(result["bad_security_id"], {"forwarded": (i - 1) // 2, "not_forwarded": 0})
+            self.assertNotIn("headers", result)
 
     def test_no_reply_counts_retries_and_late_checks_separately(self):
         result = self.replay([(START, CLIENT), (probe(), CLIENT), (b"other", CLIENT)])

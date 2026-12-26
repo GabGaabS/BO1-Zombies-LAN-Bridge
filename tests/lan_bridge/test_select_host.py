@@ -1,10 +1,12 @@
 import base64
+import socket
+import struct
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from tools.lan_bridge.lan_menu import select_host as pick
+from tools.lan_bridge.lan_menu import host_transport, select_host as pick
 
 
 HOST = "192.168.22.23"
@@ -34,6 +36,65 @@ def sample(**changes):
 
 
 class SelectorTests(unittest.TestCase):
+    def test_transport_requires_the_same_unambiguous_game_owner(self):
+        def table(*rows):
+            return struct.pack("<I", len(rows)) + b"".join(
+                struct.pack("<III", address, socket.htons(port), pid) for address, port, pid in rows)
+
+        a = (0, 3074, 101)
+        b = (0, 28964, 101)
+        self.assertEqual(host_transport.owner_from_table(table(a, b, (0, 50001, 102))), 101)
+        for data in (b"", table(a), table(a, b)[:-1], table(a, b, a),
+                     table((1, 3074, 101), b), table(a, (0, 28964, 102))):
+            with self.assertRaises(ValueError):
+                host_transport.owner_from_table(data)
+
+    def test_switch_needs_fresh_readback_and_rechecks_process_and_lobby(self):
+        def snapshot(mode, **changes):
+            return sample(party_playerCount=1, com_useRawUDP=mode, net_noudp=0,
+                          net_port=28964, showpackets=0, **changes)[len(OPEN) * 3:]
+
+        with tempfile.TemporaryDirectory() as root, \
+                patch.object(host_transport, "local_owner", return_value=101) as owner, \
+                patch.object(host_transport.select, "select", return_value=([], [], [])), \
+                patch.object(host_transport.time, "monotonic", return_value=0), patch("builtins.print"):
+            path = Path(root) / "console.log"
+            path.write_bytes(snapshot(1))
+            guard = host_transport.TransportCheck(path, LABEL)
+
+            def change(_):
+                with path.open("ab") as log:
+                    log.write(snapshot(0))
+
+            with patch.object(host_transport.time, "sleep", side_effect=change) as sleep:
+                guard.wait(object(), 95)
+            sleep.assert_called_once()
+            guard.check()
+            owner.return_value = 102
+            with self.assertRaises(ValueError):
+                guard.check()
+            owner.return_value = 101
+            for extra in (b"Calling Party_StopParty\n", b"Calling dwCreateSession\n", snapshot(0)):
+                path.write_bytes(snapshot(1) + snapshot(0) + extra)
+                with self.assertRaises(ValueError):
+                    guard.check()
+            for bad in (snapshot(1), snapshot(0, party_host=0), snapshot(0, sv_hostname="Kino-001122bb")):
+                path.write_bytes(snapshot(1) + bad)
+                with self.assertRaises(ValueError):
+                    guard.check()
+
+    def test_switch_stops_on_early_packet_or_timeout(self):
+        with tempfile.TemporaryDirectory() as root, \
+                patch.object(host_transport, "local_owner", return_value=101), patch("builtins.print"):
+            path = Path(root) / "console.log"
+            path.write_bytes(sample(party_playerCount=1, com_useRawUDP=1, net_noudp=0, net_port=28964, showpackets=0))
+            guard = host_transport.TransportCheck(path, LABEL)
+            with patch.object(host_transport.select, "select", return_value=([1], [], [])):
+                with self.assertRaisesRegex(ValueError, "Datagramme"):
+                    guard.wait(object(), float("inf"))
+            with self.assertRaisesRegex(ValueError, "temps"):
+                guard.wait(object(), 0)
+
     def test_native_occupancy_does_not_authorize_forwarding_a_joined_lobby(self):
         packet = native_listing(LAN_ENDPOINT + VACANT * 2 + LOOPBACK + b"\x01")
         for n in range(1, 5):
@@ -245,8 +306,17 @@ class SelectorTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             pick.lan_pair("203.0.113.1", "203.0.113.3")
 
+    def test_only_supported_lan_builds_accepted(self):
+        for build in ("r5369", "r5417"):
+            self.assertEqual(pick.read_host(sample(shortversion=build), HOST), LABEL)
+            for change in (dict(onlinegame=1), dict(systemlink=0), dict(fs_game="mods/t5zr_link")):
+                with self.subTest(build=build, change=change), self.assertRaises(ValueError):
+                    pick.read_host(sample(shortversion=build, **change), HOST)
+        for build in ("", "5417", "R5417", "r54170", "r5417-dev", "r5418", "r5369 "):
+            with self.subTest(build=build), self.assertRaises(ValueError):
+                pick.read_host(sample(shortversion=build), HOST)
+
     def test_wrong_interface_stale_or_changed_host_rejected(self):
-        self.assertEqual(pick.read_host(sample(), HOST), LABEL)
         for bad in (sample()[len(OPEN):], sample()+b"Binding to 172.16.0.1:3074\n",
                     sample()+b"Party_StopParty\n", sample(mapname="zombie_theater"),
                     sample(onlinegame=1), sample(sv_hostname="Kino-&echo"), sample(party_host=0),
@@ -277,6 +347,8 @@ class SelectorTests(unittest.TestCase):
             output = pick.build(PROFILE, HOST, GUEST)
             verify.assert_called_once_with(HOST, LABEL)
             data = output.read_text("ascii")
+            self.assertIn("$titles=@('Plutonium T5 Co-Op (r5369) (LAN)','Plutonium T5 Co-Op (r5417) (LAN)')", data)
+            self.assertIn("$_.Path -eq $exe -and $_.MainWindowTitle -cin $titles", data)
             for name in (HOST, GUEST, LABEL, "connectReq", "getinfo xxx", "Profil du fixe confirme",
                          "Ce controle ne dit pas quel salon", "annule avec Echap"):
                 self.assertIn(name, data)

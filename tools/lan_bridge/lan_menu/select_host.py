@@ -4,16 +4,18 @@ import argparse
 import base64
 from collections import Counter
 import ipaddress
+import os
 from pathlib import Path
 import re
 import socket
 import time
 
 if __package__:
-    from . import run, status
+    from . import host_transport, run, status
     from .. import discovery, framed, lobby, party_codec, party_events, party_link, private_lobby
 else:
     import run, status
+    import host_transport
     import discovery, framed, lobby, party_codec, party_events, party_link, private_lobby
 
 
@@ -46,7 +48,9 @@ def read_host(data, address):
     snap = text.rsplit(status.HEADER, 1)[-1]
     fields = dict(status.REPLY.findall(snap))
     name = fields.get(b"sv_hostname", b"")
-    if (fields.get(b"shortversion") != b"r5369" or fields.get(b"mapname") != b"frontend"
+    if fields.get(b"shortversion") not in (b"r5369", b"r5417"):
+        raise ValueError("Ce sélecteur nécessite la version T5 r5369 ou r5417.")
+    if (fields.get(b"mapname") != b"frontend"
             or fields.get(b"fs_game") != b"mods/t5zr_party"
             or not re.fullmatch(rb"Kino-[0-9a-f]{8}", name)
             or b"Loading fastfile 'zombie_theater'" in snap):
@@ -70,6 +74,10 @@ def verify(address, name):
         sock.connect((address, PORT))
         sock.send(lobby.REQUEST)
         reply = sock.recv(1025)
+    verify_settings(reply, name)
+
+
+def verify_settings(reply, name):
     prefix = settings_prefix(name)
     if len(reply) > 1024 or not reply.startswith(prefix) or reply[len(prefix):len(prefix)+1] not in (
             b" ", b"\n", b"\x00", b""):
@@ -200,7 +208,8 @@ def console_listing(packet, address, *, public_only=False, port=SESSION_PORT):
     return party_codec.to_console_listing(packet, address, port, public_only=public_only)
 
 
-def console_probe(profile, address, guest, selected, *, local_only, public_only=False, endpoint=None):
+def console_probe(profile, address, guest, selected, *, local_only, public_only=False, endpoint=None,
+                  deadline=None):
     """Serve one listing. Only the explicit trial supplies a session socket."""
     address, guest = lan_pair(address, guest)
     port = SESSION_PORT
@@ -238,6 +247,8 @@ def console_probe(profile, address, guest, selected, *, local_only, public_only=
         # A broadcast arrives on the wildcard socket. Replies are unicast only.
         listener.bind(("0.0.0.0", framed.PORT))
         end = time.monotonic() + 120
+        if deadline is not None:
+            end = min(end, deadline)
         searches = Counter()
         print("En attente d’une recherche LAN de la machine choisie.", flush=True)
         for _ in range(128):
@@ -280,14 +291,164 @@ def console_probe(profile, address, guest, selected, *, local_only, public_only=
         print("Aucune réponse envoyée.", dict(searches) if searches else "Aucun message du pair choisi.")
 
 
-def console_trial(profile, address, guest, selected, *, loopback=False, allow_retries=False):
+def wait_for_observer(port, control_port=None, *, invitation=None, connected_control=False, console_relay=False):
+    """Reserve the sender first. Only the optional Windows observer signals readiness."""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateEventW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.BOOL, wintypes.LPCWSTR]
+    kernel.CreateEventW.restype = wintypes.HANDLE
+    kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel.WaitForSingleObject.restype = wintypes.DWORD
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    name = f"Local\\BO1-Receive-{os.getpid()}-{port}"
+    command = f"BO1-Receive.exe --watch {port}"
+    if sum((control_port is not None, invitation is not None, connected_control, console_relay)) > 1:
+        raise ValueError("Un seul mode de mesure à la fois.")
+    if connected_control:
+        name = f"Local\\BO1-Local-{os.getpid()}-{port}"
+        command = f"BO1-Invite.exe --local {port}"
+    if console_relay:
+        name = f"Local\\BO1-Console-{os.getpid()}-{port}"
+        command = f"BO1-Invite.exe --console-relay {port}"
+    if control_port is not None:
+        name = f"Local\\BO1-Pair-{os.getpid()}-{port}-{control_port}"
+        command = f"BO1-Pair.exe --pair {port} {control_port}"
+    if invitation is not None:
+        local, peer = lan_pair(*invitation)
+        name = f"Local\\BO1-Invite-{os.getpid()}-{port}"
+        command = f"BO1-Invite.exe --invite {port} {local} {peer}"
+    ctypes.set_last_error(0)
+    ready = kernel.CreateEventW(None, True, False, name)
+    if not ready:
+        raise ValueError("Événement de synchronisation indisponible.")
+    try:
+        if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
+            raise ValueError("Événement de synchronisation déjà utilisé.")
+        print(f"En attente du témoin Windows · {command}", flush=True)
+        limit = time.monotonic() + 90
+        while time.monotonic() < limit:
+            status_code = kernel.WaitForSingleObject(ready, 250)
+            if status_code == 0:
+                seconds = 20 if connected_control else 80 if invitation or console_relay else 110
+                return time.monotonic() + seconds  # leave headroom for ETW shutdown
+            if status_code != 258:  # WAIT_TIMEOUT
+                break
+        raise ValueError("Témoin Windows non confirmé. Aucune annonce envoyée.")
+    finally:
+        kernel.CloseHandle(ready)
+
+
+def pair_owner(profile, address, selected):
+    if not re.fullmatch(r"kino_lan_party_[a-z0-9_]{8}", profile):
+        raise ValueError("Profil de test invalide.")
+    log = party_events.lan_profile_log(profile)
+    if log.stat().st_size > 4 * 1024 * 1024:
+        raise ValueError("Journal non pris en charge.")
+    data = log.read_bytes()
+    if read_host(data, address) != selected or host_transport.read_transport(data, selected) != b"1":
+        raise ValueError("Le témoin nécessite le même salon LAN à 1/4 avec com_useRawUDP 1.")
+    return host_transport.local_owner()
+
+
+def paired_receive_control(profile, address, selected, *, console=None):
+    """Keep the settings control separate from either a local probe or a live console trial."""
+    if os.name != "nt":
+        raise ValueError("Le témoin de réception nécessite Windows.")
+    if console is not None:
+        address, console = lan_pair(address, console)
+    pid = pair_owner(profile, address, selected)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as trial, \
+            socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as control:
+        for sock in (trial, control):
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            sock.bind(("127.0.0.1", 0))
+            sock.settimeout(2)
+        deadline = wait_for_observer(trial.getsockname()[1], control.getsockname()[1])
+
+        def check():
+            if pair_owner(profile, address, selected) != pid or time.monotonic() >= deadline:
+                raise ValueError("Mesure invalide, délai dépassé ou jeu modifié.")
+
+        check()
+        peer = ("127.0.0.1", PORT)
+        control.sendto(lobby.REQUEST, peer)
+        reply, source = control.recvfrom(1025)
+        if source != peer:
+            raise ValueError("Source du témoin inattendue.")
+        verify_settings(reply, selected)
+        print("28964 · connectRes du salon confirmé.", flush=True)
+        check()
+        if console is not None:
+            # Keep both senders reserved. Only intact game messages use the trial source.
+            return console_trial(profile, address, console, selected, loopback=True, allow_retries=True,
+                                 observer_socket=trial, deadline=deadline)
+        peer = ("127.0.0.1", SESSION_PORT)
+        trial.sendto(lobby.REQUEST, peer)
+        try:
+            reply, source = trial.recvfrom(1025)
+        except socket.timeout:
+            result = "aucun retour en deux secondes"
+        except ConnectionResetError:
+            result = "port signalé inaccessible"
+        else:
+            if source != peer:
+                result = "retour d’une autre source, ignoré"
+            else:
+                try:
+                    verify_settings(reply, selected)
+                    result = "connectRes du salon confirmé"
+                except ValueError:
+                    result = "réponse différente"
+        check()
+        print(f"3074 · {result}. Comparer les compteurs avant de conclure.")
+
+
+def console_receive_trial(profile, address, guest, selected, *, control_only=False, switch=False):
+    if os.name != "nt":
+        raise ValueError("Le témoin recvfrom nécessite Windows.")
+    if checked_host(profile, address, guest) != selected:
+        raise ValueError("Le salon LAN a changé.")
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
+        sender.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        sender.bind(("127.0.0.1", 0))
+        deadline = wait_for_observer(sender.getsockname()[1])
+        if switch:
+            guard = host_transport.TransportCheck(party_events.lan_profile_log(profile), selected)
+            return console_trial(profile, address, guest, selected, loopback=True, allow_retries=True,
+                                 observer_socket=sender, deadline=deadline, transport=guard)
+        if control_only:
+            # Same game process and reserved sender as the trial, but a separate
+            # game socket with a known reply. Do not mix it with session packets.
+            if checked_host(profile, address, guest) != selected or time.monotonic() >= deadline:
+                raise ValueError("Le contrôle local a expiré ou le salon a changé.")
+            peer = ("127.0.0.1", PORT)
+            sender.settimeout(2)
+            sender.sendto(lobby.REQUEST, peer)
+            reply, source = sender.recvfrom(1025)
+            if source != peer:
+                raise ValueError("Source du témoin inattendue.")
+            verify_settings(reply, selected)
+            print(f"Témoin BO1 local validé · {len(lobby.REQUEST)} octets envoyés · connectRes reçu · aucune annonce")
+            return
+        return console_trial(profile, address, guest, selected, loopback=True, allow_retries=True,
+                             observer_socket=sender, deadline=deadline)
+
+
+def console_trial(profile, address, guest, selected, *, loopback=False, allow_retries=False,
+                  observer_socket=None, deadline=None, transport=None):
     """Check only the advertised LAN socket, then pass the game's own messages intact."""
     address, guest = lan_pair(address, guest)
     if allow_retries and not loopback:
         raise ValueError("Les réessais exigent le relais local.")
+    if transport is not None and (not allow_retries or observer_socket is None or deadline is None):
+        raise ValueError("La comparaison nécessite le témoin Windows et la boucle locale.")
 
     def check():
-        if checked_host(profile, address, guest) != selected:
+        if transport is not None:
+            transport.check()
+        elif checked_host(profile, address, guest) != selected:
             raise ValueError("Le salon LAN a changé.")
 
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
@@ -296,49 +457,81 @@ def console_trial(profile, address, guest, selected, *, loopback=False, allow_re
         # The PC browser needs a stable source port. A new console attempt uses
         # its own socket so that an earlier endpoint cannot authorize this one.
         sock.bind((address, 0))
-        end = console_probe(profile, address, guest, selected, local_only=False, endpoint=sock)
+        end = console_probe(profile, address, guest, selected, local_only=False, endpoint=sock,
+                            deadline=deadline)
         if end is None:
             return
-        link = party_link.PartyLink((guest, SESSION_PORT), sock.getsockname())
-        log = party_events.lan_profile_log(profile)
-        initial = party_events.begin(log)
-        for _ in range(128):
-            left = end - time.monotonic()
-            if left <= 0:
+        if transport is not None:
+            transport.wait(sock, end - TRIAL_SECONDS)
+        relay_console_session(sock, guest, end, party_events.lan_profile_log(profile), check,
+                              loopback=loopback, allow_retries=allow_retries, observer_socket=observer_socket)
+        if transport is not None:
+            print("Après annonce, contrôle des deux ports et du relevé local uniquement.")
+        else:
+            print("Les sondes connectReq du relais ne confirment pas la lecture des demandes de session.")
+
+
+def relay_console_session(sock, guest, end, log, check, *, loopback=False, allow_retries=False,
+                          observer_socket=None):
+    """Use the socket just advertised. The caller must reject any host change in check()."""
+    if allow_retries and not loopback:
+        raise ValueError("Les réessais exigent le relais local.")
+    endpoint = sock.getsockname()
+    _, guest = lan_pair(endpoint[0], guest)
+    link = party_link.PartyLink((guest, SESSION_PORT), endpoint)
+    host_checks_ok = 0
+
+    def checked():
+        nonlocal host_checks_ok
+        if check() is False:
+            raise ValueError("Le salon a changé.")
+        host_checks_ok += 1
+
+    initial = party_events.begin(log)
+    exchange = None
+    for _ in range(128):
+        left = end - time.monotonic()
+        if left <= 0:
+            break
+        sock.settimeout(left)
+        try:
+            data, peer = sock.recvfrom(65535)
+        except socket.timeout:
+            break
+        now = time.monotonic()
+        if now >= end:
+            break
+        action, message = link.receive(data, peer, now)
+        if action is None:
+            continue
+        if action == "address":
+            checked()
+            if time.monotonic() >= min(now + 2, end):
+                print("Délai de vérification du fixe dépassé avant confirmation.")
                 break
-            sock.settimeout(left)
-            try:
-                data, peer = sock.recvfrom(65535)
-            except socket.timeout:
-                break
-            now = time.monotonic()
-            if now >= end:
-                break
-            action, message = link.receive(data, peer, now)
-            if action is None:
-                continue
-            if action == "address":
-                check()
-                if time.monotonic() >= min(now + 2, end):
-                    print("Délai de vérification du fixe dépassé avant confirmation.")
-                    break
-                if sock.sendto(message, peer) != len(message):
-                    raise OSError("Envoi incomplet.")
-                link.sent_address(time.monotonic())
-                continue
-            if action != "session":
-                raise ValueError("Étape de session inconnue.")
-            if end - now < TRIAL_SECONDS:
-                print("Fenêtre de connexion incomplète. Demande reçue trop tard, non transmise.")
-                break
-            print("Réponse d’adresse envoyée · demande de session reçue", flush=True)
-            report = private_lobby.relay_session(sock, peer, message, end, local_interface=not loopback,
-                                                 headers=True, owner_check=check, allow_retries=allow_retries)
-            print("Adresse", link.summary(), "Échange", party_link.outcome(report))
-            events = party_events.finish(log, initial)
-            print("Journal du fixe", events["coverage"], events.get("markers", []))
-            return
-        print("Aucune demande relayée. Adresse", link.summary())
+            if sock.sendto(message, peer) != len(message):
+                raise OSError("Envoi incomplet.")
+            link.sent_address(time.monotonic())
+            continue
+        if action != "session":
+            raise ValueError("Étape de session inconnue.")
+        if end - now < TRIAL_SECONDS:
+            print("Fenêtre de connexion incomplète. Demande reçue trop tard, non transmise.")
+            break
+        print("Réponse d’adresse envoyée · demande de session reçue", flush=True)
+        report = private_lobby.relay_session(sock, peer, message, end, local_interface=not loopback,
+                                             headers=True, owner_check=checked, allow_retries=allow_retries,
+                                             observer_socket=observer_socket)
+        exchange = party_link.outcome(report)
+        break
+    address = link.summary()
+    if exchange is None:
+        print("Aucune demande relayée. Adresse", address)
+    else:
+        print("Adresse", address, "Échange", exchange)
+    journal = party_events.finish_console_trial(log, initial, host_checks_ok)
+    print("Journal du fixe après annonce", journal)
+    return {"address": address, "exchange": exchange, "journal": journal}
 
 
 def publish_native(profile, address, guest, selected, *, reply_only=False, local_destination=False,
@@ -541,7 +734,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("profile")
     parser.add_argument("address")
-    parser.add_argument("guest")
+    parser.add_argument("guest", nargs="?")
     preview = parser.add_mutually_exclusive_group()
     preview.add_argument("--native-local", action="store_true",
                          help="Une recherche vers le jeu de ce PC. BO1 peut diffuser sa vraie fiche sur le LAN.")
@@ -559,6 +752,16 @@ def main(argv=None):
                          help="Même essai, le relais joint le port 3074 du jeu sur la boucle locale du fixe")
     preview.add_argument("--console-loopback-retries", metavar="NOM",
                          help="Boucle locale avec cinq retransmissions identiques du client au maximum")
+    preview.add_argument("--console-receive", metavar="NOM",
+                         help="Même essai après étalonnage de l’observateur Windows sur le fixe")
+    preview.add_argument("--receive-control", metavar="NOM",
+                         help="Contrôle local du compteur sur le port de jeu, sans annonce ni essai console")
+    preview.add_argument("--receive-pair", metavar="NOM",
+                         help="Comparer les lectures sur 28964 et 3074 en boucle locale, sans invité")
+    preview.add_argument("--console-witness", metavar="NOM",
+                         help="Témoin local sur 28964 puis essai console sur 3074 avec deux sources distinctes")
+    preview.add_argument("--console-switch", metavar="NOM",
+                         help="Comparer le transport de l’hôte après la découverte, avec le témoin Windows")
     preview.add_argument("--native-party", metavar="NOM",
                          help="Fiche native du salon 1/4 au portable, puis une réponse sur demande")
     preview.add_argument("--native-reply", metavar="NOM",
@@ -581,15 +784,27 @@ def main(argv=None):
     preview.add_argument("--reply-once", metavar="NOM", help="Hôte seul, 120 s, une réponse sur demande uniquement")
     preview.add_argument("--same-lan", metavar="NOM", help="Comme --watch-info avec la même adresse dans les trois emplacements LAN")
     args = parser.parse_args(argv)
+    if (args.guest is None) != (args.receive_pair is not None):
+        parser.error("L'adresse de l'invité est requise sauf avec --receive-pair, qui l'exclut.")
     try:
         watch = args.watch_info or args.reply_once or args.same_lan
         initial = args.native_party or args.native_lan_party
         requested = args.native_reply or args.native_lan_reply or args.native_fill_reply or args.native_local_slots_reply
-        if args.native_local:
+        if args.receive_pair is not None:
+            paired_receive_control(args.profile, args.address, args.receive_pair)
+        elif args.console_witness is not None:
+            paired_receive_control(args.profile, args.address, args.console_witness, console=args.guest)
+        elif args.native_local:
             print(local_probe(args.profile, args.address, args.guest))
         elif args.native_count:
             count = native_count(fresh_listing(args.profile, args.address, args.guest, args.native_count))
             print(f"Fiche LAN du fixe · {count}/4")
+        elif args.receive_control:
+            console_receive_trial(args.profile, args.address, args.guest, args.receive_control, control_only=True)
+        elif args.console_switch:
+            console_receive_trial(args.profile, args.address, args.guest, args.console_switch, switch=True)
+        elif args.console_receive:
+            console_receive_trial(args.profile, args.address, args.guest, args.console_receive)
         elif args.console_relay or args.console_loopback or args.console_loopback_retries:
             local = args.console_loopback or args.console_loopback_retries
             console_trial(args.profile, args.address, args.guest, args.console_relay or local,

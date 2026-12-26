@@ -476,6 +476,31 @@ class EventTests(unittest.TestCase):
         self.path.write_bytes(b"x\n")
         self.assertEqual(party_events.finish(self.path, self.start, end=edge)["coverage"], "log_changed")
 
+    def test_console_trial_does_not_infer_session_reads_from_host_checks(self):
+        self.append(b"^7Received connectReq from PRIVATE\r\n" * 7 +
+                    b"Received connectRequest\nReceived connectReq")
+        for checks in (0, 3, 7, 9):
+            with self.subTest(checks=checks):
+                result = party_events.finish_console_trial(self.path, self.start, checks)
+                self.assertEqual(result, {"coverage": "complete_lines", "host_checks_ok": checks,
+                                          "unattributed_connect_req_lines": 7, "markers": []})
+        self.assertEqual(party_events.finish(self.path, self.start)["markers"], ["direct_received"])
+        start = party_events.begin(self.path)
+        self.append(b" from PRIVATE\nReceived joinParty from PRIVATE\n")
+        self.assertEqual(party_events.finish_console_trial(self.path, start, 1),
+                         {"coverage": "complete_lines", "host_checks_ok": 1,
+                          "unattributed_connect_req_lines": 0, "markers": ["join_received"]})
+
+    def test_console_trial_distinguishes_missing_log_data_from_zero_control_lines(self):
+        for chunk, coverage in ((b"", "no_writes"), (b"Received connectReq", "no_complete_lines"),
+                                (bytes(party_events.LIMIT + 1), "over_limit")):
+            start = party_events.begin(self.path)
+            self.append(chunk)
+            with self.subTest(coverage=coverage):
+                self.assertEqual(party_events.finish_console_trial(self.path, start, 7),
+                                 {"coverage": coverage, "host_checks_ok": 7,
+                                  "unattributed_connect_req_lines": None, "markers": []})
+
     def test_plutonium_direct_messages_are_not_party_joins(self):
         self.append(b"Received connectReq from 'PRIVATE', sending connectRes\nReceived connectRes!\n"
                     b"Received connectResponse\nReceived connectRequest\n")

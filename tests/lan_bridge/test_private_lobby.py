@@ -10,10 +10,41 @@ import time
 import unittest
 from unittest.mock import MagicMock, call, patch
 
-from tools.lan_bridge import discovery, kino, private_lobby, route_preview
+from tools.lan_bridge import discovery, kino, party_link, private_lobby, route_preview
 
 
 class PrivateLobbyTests(unittest.TestCase):
+    def test_reserved_sender_belongs_to_selector_and_must_start_empty(self):
+        endpoint, sender = MagicMock(), MagicMock()
+        endpoint.getsockname.return_value = ("192.168.22.23", 59011)
+        sender.family, sender.type = socket.AF_INET, socket.SOCK_DGRAM
+        sender.getsockname.return_value = ("127.0.0.1", 51002)
+        sender.getpeername.side_effect = OSError("not connected")
+        first = b"\x01\x02" + bytes(14)
+
+        def relay():
+            return private_lobby.relay_session(
+                endpoint, ("192.168.22.99", 3074), first, time.monotonic() + 30,
+                headers=True, owner_check=lambda: None, allow_retries=True, observer_socket=sender)
+
+        with patch.object(private_lobby.select, "select", return_value=([sender], [], [])):
+            with self.assertRaisesRegex(ValueError, "before the first send"):
+                relay()
+        sender.sendto.assert_not_called()
+        with patch.object(private_lobby.select, "select", return_value=([], [], [])):
+            report = relay()
+        sender.sendto.assert_called_once_with(first, ("127.0.0.1", 3074))
+        sender.bind.assert_not_called()
+        sender.close.assert_not_called()
+        self.assertEqual(report["to_pc"], [16])
+        sender.getpeername.side_effect = None
+        sender.getpeername.return_value = ("127.0.0.1", 3074)
+        with self.assertRaisesRegex(ValueError, "unconnected"):
+            relay()
+        sender.getsockname.return_value = ("0.0.0.0", 51002)
+        with self.assertRaisesRegex(ValueError, "observer source"):
+            relay()
+
     def test_loopback_counts_another_real_udp_port_without_forwarding_or_retargeting(self):
         # A synthetic host and a synthetic client. Redirect the fixed game port
         # to an ephemeral local port, including when a real game is running.
@@ -453,6 +484,7 @@ class PrivateLobbyTests(unittest.TestCase):
                                           headers=True, local_interface=True, owner_check=owner)
         self.assertEqual(row["transport"], {
             "path": "lan", "console_received": 7, "host_received": 2, "host_other_port": 1,
+            "lan_other_address": 1, "unexpected_client_port": 0,
             "initial_retries": 2, "other_before_reply": 1, "first_reply_rejected": 0,
             "console_duplicates": 2, "host_duplicates": 1,
         })
@@ -462,6 +494,83 @@ class PrivateLobbyTests(unittest.TestCase):
         self.assertEqual(owner.call_count, 5)
         self.assertNotIn("PRIVATE", str(row))
         self.assertNotIn("192.168.", str(row))
+
+    @patch.object(private_lobby.socket, "socket")
+    @patch.object(private_lobby.select, "select")
+    def test_loopback_reject_counts_and_time_remaining_after_console_retries(self, select, socket_factory):
+        native = socket_factory.return_value.__enter__.return_value
+        endpoint = MagicMock()
+        endpoint.getsockname.return_value = ("192.168.10.8", 51002)
+        console = ("192.168.10.2", 3074)
+        first = b"\x01\x02" + bytes(14)
+        native.recvfrom.return_value = b"PRIVATE", ("127.0.0.2", 3074)
+        endpoint.recvfrom.side_effect = [
+            (b"PRIVATE", ("192.168.10.3", 3074)),
+            (first, (console[0], 53999)),
+            *[(first, console)] * 5,
+        ]
+        now = 40.0
+        # Absolute poll times. No requests are manufactured by the relay.
+        polls = iter([(40.1, native), (40.2, endpoint), (40.3, endpoint),
+                      *((t, endpoint) for t in range(41, 46)), (55, None)])
+
+        def wait(readers, writers, errors, timeout):
+            nonlocal now
+            self.assertAlmostEqual(timeout, 55 - now)
+            now, ready = next(polls)
+            return ([] if ready is None else [ready]), [], []
+
+        def verify():
+            nonlocal now
+            now += 0.04
+
+        select.side_effect = wait
+        with patch.object(private_lobby.time, "monotonic", side_effect=lambda: now):
+            row = private_lobby.relay_session(endpoint, console, first, 90, headers=True,
+                                              owner_check=verify, allow_retries=True)
+        result = party_link.outcome(row)
+        self.assertEqual(result["stage"], "no_host_reply_observed")
+        for key in ("loopback_other_address", "lan_other_address", "unexpected_client_port"):
+            self.assertEqual(result["transport"][key], 1)
+        self.assertEqual(result["transport"]["console_received"], 6)
+        self.assertEqual(result["transport"]["host_received"], 0)
+        self.assertEqual(result["timing"], {
+            "first_send_delay_ms": 40, "to_pc_ms": [0, 1000, 2000, 3000, 4000, 5000],
+            "end_ms": 14960, "after_last_send_ms": 9960,
+        })
+        self.assertEqual(row["headers"][0]["ms"], 40)
+        self.assertEqual(native.sendto.call_args_list, [call(first, ("127.0.0.1", 3074))] * 6)
+        endpoint.sendto.assert_not_called()
+        for private in ("192.168.", "127.0.", "53999", "PRIVATE"):
+            self.assertNotIn(private, str(row))
+
+    @patch.object(private_lobby.socket, "socket")
+    @patch.object(private_lobby.select, "select")
+    def test_last_poll_not_late_owner_check_ends_observation(self, select, socket_factory):
+        endpoint = MagicMock()
+        console = ("192.168.10.2", 3074)
+        first = b"\x01\x02" + bytes(14)
+        endpoint.recvfrom.return_value = first, console
+        now = 0.0
+
+        def wait(*_):
+            nonlocal now
+            now = 0.95
+            return [endpoint], [], []
+
+        def verify():
+            nonlocal now
+            now += 0.1
+
+        select.side_effect = wait
+        with patch.object(private_lobby.time, "monotonic", side_effect=lambda: now):
+            row = private_lobby.relay_session(endpoint, console, first, 1, headers=True,
+                                              owner_check=verify, allow_retries=True)
+        self.assertEqual(row["stop"], "duration")
+        self.assertEqual(row["timing"], {
+            "first_send_delay_ms": 100, "to_pc_ms": [0], "end_ms": 850, "after_last_send_ms": 850,
+        })
+        socket_factory.return_value.__enter__.return_value.sendto.assert_called_once()
 
     @patch.object(private_lobby.socket, "socket")
     @patch.object(private_lobby.select, "select")

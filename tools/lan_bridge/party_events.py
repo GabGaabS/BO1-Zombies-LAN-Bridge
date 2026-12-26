@@ -380,15 +380,31 @@ def finish_formation(path: Path, start):
     return result
 
 
+def _markers(lines, *, exclude=None):
+    return [key for key, pattern in PATTERNS.items()
+            if key != exclude and any(pattern.search(line) for line in lines)]
+
+
+def finish_console_trial(path: Path, start, host_checks_ok):
+    """Keep control traffic separate from any evidence of a session request."""
+    coverage, data = _read_window(path, start)
+    lines = _complete_lines(data) if data else []
+    # The relay issues connectReq itself. Delayed writes and other senders make
+    # subtraction unreliable even if the two counts happen to match.
+    direct = PATTERNS["direct_received"]
+    count = sum(1 for line in lines if direct.search(line)) if lines else None
+    return {"coverage": coverage, "host_checks_ok": host_checks_ok,
+            "unattributed_connect_req_lines": count,
+            "markers": _markers(lines, exclude="direct_received")}
+
+
 def finish(path: Path, start, *, end=None):
     """Return labels only. Output cannot identify which player triggered a log line."""
     coverage, data = _read_window(path, start, end)
     if data is None:
         return {"coverage": coverage}
     lines = _complete_lines(data)
-    result = {"coverage": coverage,
-              "markers": [key for key, pattern in PATTERNS.items()
-                          if any(pattern.search(line) for line in lines)]}
+    result = {"coverage": coverage, "markers": _markers(lines)}
     if any(VERSION_QUERY.search(line) for line in lines):
         result["console_response"] = True
     mode = frontend_mode(lines)

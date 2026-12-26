@@ -212,7 +212,7 @@ def endpoint_listing(reference, protocol, address):
 
 
 def with_endpoint(base, address):
-    """BO2-inspired address layout. Only the local diagnostic socket is advertised."""
+    """BO2-inspired address layout using only the selected private LAN endpoint."""
     ip, port = address
     own = ipaddress.IPv4Address(ip)
     if not any(own in net for net in compat.relay.LAN_NETWORKS) or own.is_loopback or not 1024 <= port <= 65535:

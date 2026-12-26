@@ -25,3 +25,13 @@ id_ed25519*
 /Choisir-Kino-*.cmd
 /players/
 /profiles/
+.ssh/
+.codex-attachments/
+*.pdb
+*.obj
+*.ilk
+*.pfx
+*.ppk
+*.evtx
+/runs/
+/inbox/

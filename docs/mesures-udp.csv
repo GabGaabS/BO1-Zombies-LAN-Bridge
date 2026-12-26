@@ -1,0 +1,9 @@
+trial,build,client,host_mode,method,scope,phase,players_before,players_after,host_tx,guest_rx,guest_tx,host_rx,udp_arrivals,game_reads_attributed,windows_drops_observed,relay_replies,outcome
+A,r5417,pc_lan,connected,pktmon,ipv4_pair_all_udp_delta,initial_listing,1,1,1,1,0,0,,,,,listing_sent
+A,r5417,pc_lan,connected,pktmon,ipv4_pair_all_udp_delta,refresh_R,1,1,1,1,1,1,,,,,one_server
+A,r5417,pc_lan,connected,pktmon,ipv4_pair_all_udp_delta,confirm_C_Y_to_error,1,1,0,0,0,0,,,0,,no_join_marker
+B,r5417,pc_connected,connected,pktmon,ipv4_pair_all_udp_cumulative,first_guest_readout_after_accept,1,2,,11,13,,,,,,friends_admitted
+B,r5417,pc_connected,connected,pktmon,ipv4_pair_all_udp_cumulative,final_readouts_including_lobby,1,2,352,352,354,354,,,0,,friends_admitted
+C,r5417,pc_connected,connected,windows_observer,host_udp_3074,invitation,1,2,,,,,16,16,0,,friends_admitted
+D,r5417,ps5_relay,connected,windows_observer,host_loopback_udp_3074,selection_15s,2,2,,,,,7,7,0,7,bad_security_id_observed
+E,r5417,ps5_relay,isolated_lan,windows_observer,host_loopback_udp_3074,selection_15s,1,1,,,,,6,0,0,0,no_attributed_read

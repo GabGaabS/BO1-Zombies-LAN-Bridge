@@ -4,6 +4,8 @@
 
 **FR** · Ce test vérifie si une PS5 peut trouver et rejoindre un salon PC isolé. Le jeu entre plateformes reste expérimental. Arrêtez-vous avant de lancer une manche. Ouvrez deux fenêtres PowerShell sans élévation à la racine du dépôt sur le même PC Windows.
 
+[Bilan r5417 / Findings](RESULTATS.md) · [PC vers PC / PC to PC](lan-crossplay.md#test-pc-vers-pc-sur-le-salon-connecté)
+
 ## 1. Offline check / Contrôle hors ligne
 
 ```powershell
@@ -16,9 +18,9 @@ python -B tools/lan_bridge/session.py --party-demo
 
 ## 2. PC host / PC hôte
 
-**EN** · Use a working BO1 installation with Plutonium T5 Co-Op **r5369**, the build checked by the selector. Close BO1 on the PC. On the PS5, wait at the Zombies menu outside the LAN list. Both devices must share a trusted private IPv4 **/24** network with local broadcasts enabled. BO1 may broadcast its own lobby listing on this network.
+**EN** · Use a working BO1 installation with Plutonium T5 Co-Op **r5369** or **r5417**, the builds accepted by the selector. Close BO1 on the PC. On the PS5, wait at the Zombies menu outside the LAN list. Both devices must share a trusted private IPv4 **/24** network with local broadcasts enabled. BO1 may broadcast its own lobby listing on this network.
 
-**FR** · Utilisez une installation fonctionnelle de BO1 avec Plutonium T5 Co-Op **r5369**, version vérifiée par le sélecteur. Fermez BO1 sur le PC. Sur PS5, restez au menu Zombies hors de la liste LAN. Les deux appareils doivent partager un réseau IPv4 privé **/24** de confiance qui autorise la diffusion locale. BO1 peut y diffuser sa fiche de salon.
+**FR** · Utilisez une installation fonctionnelle de BO1 avec Plutonium T5 Co-Op **r5369** ou **r5417**, versions acceptées par le sélecteur. Fermez BO1 sur le PC. Sur PS5, restez au menu Zombies hors de la liste LAN. Les deux appareils doivent partager un réseau IPv4 privé **/24** de confiance qui autorise la diffusion locale. BO1 peut y diffuser sa fiche de salon.
 
 **PowerShell 1**
 

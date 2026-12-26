@@ -8,6 +8,11 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 
+function Test-KinoLanWindowTitle {
+    param([string]$Title)
+    return $Title -cin 'Plutonium T5 Co-Op (r5369) (LAN)', 'Plutonium T5 Co-Op (r5417) (LAN)'
+}
+
 function Get-KinoSessionCount {
     param([string]$Text, [string]$Address)
     $count = 0
@@ -123,7 +128,7 @@ if ($gateways -notcontains $lanIndex -or $gateways -contains $target.InterfaceIn
 }
 if ($DiscoveryOnly) {
     $game = @(Get-Process -Name 'plutonium-bootstrapper-win32' | Where-Object {
-        $_.MainWindowTitle -eq 'Plutonium T5 Co-Op (r5369) (LAN)'
+        Test-KinoLanWindowTitle $_.MainWindowTitle
     })
     if ($game.Count -ne 1) { throw 'Salon LAN unique requis.' }
     $ports = @(Get-NetUDPEndpoint -OwningProcess $game[0].Id | Select-Object -ExpandProperty LocalPort)

@@ -1,64 +1,62 @@
 # BO1 Zombies LAN Bridge
 
-**PC ↔ PS5 · Kino der Toten · Experimental / Expérimental**
+**PC ↔ PS5 · Kino der Toten · Expérimental / Experimental · 26 décembre 2026**
 
-[Français](#français) · [English](#english) · [Reproduce / Reproduire](docs/REPRODUCE.md) · [Share results / Publier un résultat](https://github.com/GabGaabS/BO1-Zombies-LAN-Bridge/issues/new?template=lan-result.md)
+[Résultats et blocages](docs/RESULTATS.md) · [Mesures CSV](docs/mesures-udp.csv) · [Carnet complet](docs/lan-crossplay.md) · [English](#english) · [Reproduire / Reproduce](docs/REPRODUCE.md)
 
 ## Français
 
-**La PS5 affiche le vrai salon du PC à 1/4. Après sélection, elle indique « La session de jeu n’est plus disponible ».** Aucune entrée à 2/4 entre PC et console ni manche commune n’a été confirmée. Le 2/4 obtenu entre deux PC concernait une invitation Plutonium en ligne.
+**La PS5 voit le salon du PC. Elle n’a jamais rejoint le groupe.** À la sélection, la console affiche « La session de jeu n’est plus disponible ». Les deux joueurs visibles à 2/4 étaient sur PC, réunis par invitation Amis en mode connecté. Aucune manche commune PC–PS5 n’a été validée.
 
-Le dépôt contient le générateur du menu de test, le lanceur du profil isolé, le traducteur de découverte, le relais UDP et leurs tests. Il faut sa propre installation de BO1 et Plutonium pour l’essai en jeu. Le mod de sauvegarde est indépendant.
+Sur Plutonium T5 Co-Op r5417, les essais montrent trois situations distinctes.
 
-**Si vous avancez, [publiez votre résultat dans une issue](https://github.com/GabGaabS/BO1-Zombies-LAN-Bridge/issues/new?template=lan-result.md)** avec les étapes, les versions et les compteurs anonymisés. Un échec reproductible est utile. Pour un correctif, ouvrez aussi une pull request avec un test synthétique. Gardez privés les journaux, captures, adresses, identifiants, fichiers du jeu et données de session.
+| Parcours | Ce que la mesure établit |
+| --- | --- |
+| [PC invité via Amis](docs/lan-crossplay.md#comparer-une-invitation-amis-avec-lessai-ps5) | Demande de place, admission et 2/4 sur les deux écrans. |
+| [PC en LAN vers hôte connecté](docs/lan-crossplay.md#test-pc-vers-pc-sur-le-salon-connecté) | La fiche PC d’origine apparaît. Après confirmation, aucun datagramme UDP direct supplémentaire entre les deux IPv4 surveillées. L’hôte reste à 1/4. |
+| [PS5 via relais vers ce type d’hôte](docs/lan-crossplay.md#t5zr-amis) | Sept lectures attribuées au jeu et sept retours. Le relais relève `bad_security_id`. Le groupe reste à 2/4. |
 
-[Protocole de test](docs/REPRODUCE.md) · [Analyse des ports](docs/PORTS.md) · [Essais antérieurs](docs/EARLIER-TESTS.md#français)
+Le prototype traduit la **découverte LAN**. Il ne traduit ni l’authentification ni le trafic d’une manche. [Le bilan](docs/RESULTATS.md) détaille les essais en LAN isolé, les hypothèses encore ouvertes, les analyses refusées et le prochain test. Le mod de sauvegarde T5 Zombies Resume est indépendant.
 
 ## English
 
-**The PS5 lists the live PC lobby at 1/4. Selecting it returns a session unavailable error.** No PC–console admission or shared round has been confirmed. Two PCs reached 2/4 through an online Plutonium invitation.
+**The PS5 can list a live PC lobby but has never joined it.** Selecting it returns a session unavailable error. The two players at 2/4 were both PCs using an online Friends invitation. No shared PC–PS5 round has been verified.
 
-This repository contains the original test menu generator, isolated profile launcher, discovery translator, UDP relay and tests. The live test requires your own BO1 and Plutonium installation. The save/resume mod is a separate project.
+In the r5417 trial with an unmodified PC listing, both PCs saw discovery traffic. Neither measured any additional direct UDP between the two private addresses after confirmation. A separate relayed PS5 trial reached the connected game, which read seven messages and replied seven times. The relay classified at least one reply as `bad_security_id`. The two failure points are different. The bridge translates LAN discovery only.
 
-**If you get further, please [publish your result in an issue](https://github.com/GabGaabS/BO1-Zombies-LAN-Bridge/issues/new?template=lan-result.md)** with steps, versions and anonymized counters. Reproducible negative results are welcome. For a fix, please also open a pull request with a synthetic test. Keep logs, captures, addresses, identifiers, game files and session data private.
+[Findings, boundaries and next steps](docs/RESULTATS.md#english) · [Reproduction guide](docs/REPRODUCE.md) · [UDP ports](docs/PORTS.md) · [Earlier tests](docs/EARLIER-TESTS.md#english) · [Initial prototype](docs/lan-bridge-prototype.md)
 
-[Reproduction guide](docs/REPRODUCE.md) · [Port analysis](docs/PORTS.md) · [Earlier tests](docs/EARLIER-TESTS.md#english)
+## Contrôles hors jeu / Offline checks
 
-## Offline checks / Contrôles hors jeu
-
-Python 3.10+ · Standard library / Bibliothèque standard
+Python 3.10+ · Bibliothèque standard / Standard library
 
 ```powershell
+python -B -m tools.lan_bridge.party_codec --demo
 python -B tools/lan_bridge/session.py --party-demo
 python -B -m unittest discover -s tests/lan_bridge -q
 ```
 
-The demo uses synthetic inputs and stops before session negotiation. Some tests use temporary UDP sockets on the local machine. The live procedure is Windows-specific.
+Les démos utilisent des données fictives. Certains tests ouvrent des sockets UDP locales temporaires. Pour jouer, il faut sa propre installation de BO1 et Plutonium sur chaque PC. Les essais PC en jeu utilisent Windows.
 
-La démonstration utilise des données fictives et s’arrête avant la négociation. Certains tests utilisent des ports UDP temporaires sur la machine locale. La procédure en jeu nécessite Windows.
+The demos use synthetic inputs. Some tests use temporary local UDP sockets. Live PC trials require Windows and your own BO1 and Plutonium installation.
 
-## Results / Résultats
+## Sources
 
-PC T5 Co-Op r5369 · PS5 73.7.2 · Kino der Toten · 15 s per trial / par essai
-
-| Trial / Essai | Requests received / Reçues | Forwarded to PC / Transmises | Replies observed / Retours observés | Players / Joueurs |
-| --- | ---: | ---: | ---: | ---: |
-| `--console-loopback` | 6 | 1 | 0 | 1/4 |
-| `--console-loopback-retries` | 6 | 6 | 0 | 1/4 |
-
-Each request was 16 bytes. The old connected socket could only observe replies from the expected endpoint. The new port counters have passed local tests. A live PS5 run with these counters is pending.
-
-Chaque demande faisait 16 octets. L’ancien socket connecté ne voyait que les retours du point de terminaison prévu. Les nouveaux compteurs de ports ont passé les tests locaux. Leur vérification avec une PS5 reste à faire.
-
-## Source
-
-| File / Fichier | Role / Rôle |
+| Point de départ / Entry point | Usage |
 | --- | --- |
-| [run.py](tools/lan_bridge/lan_menu/run.py) · [build.py](tools/lan_bridge/lan_menu/build.py) | Isolated PC lobby and menu / Salon et menu isolés |
-| [select_host.py](tools/lan_bridge/lan_menu/select_host.py) | Verify the host and serve one listing / Vérifier l’hôte et servir une fiche |
-| [party_codec.py](tools/lan_bridge/party_codec.py) | Translate the search and listing / Traduire la recherche et la fiche |
-| [party_link.py](tools/lan_bridge/party_link.py) | Check the address and classify outcomes / Vérifier l’adresse et classer les résultats |
-| [private_lobby.py](tools/lan_bridge/private_lobby.py) | Bounded UDP relay / Relais UDP temporaire |
-| [tests](tests/lan_bridge) | Synthetic messages and local sockets / Messages fictifs et sockets locaux |
+| [Kino-LAN.cmd](Kino-LAN.cmd) · [Kino-Party.cmd](Kino-Party.cmd) · [lan_menu](tools/lan_bridge/lan_menu) | Salon isolé et menu généré / Isolated lobby and generated menu |
+| [Kino-PC.cmd](Kino-PC.cmd) · [connected_pc.py](tools/lan_bridge/connected_pc.py) | Fiche native vers le PC invité / Native listing to PC guest |
+| [LAN-Amis.cmd](LAN-Amis.cmd) · [connected_party.py](tools/lan_bridge/connected_party.py) | Essai depuis le groupe connecté / Connected party trial |
+| [party_codec.py](tools/lan_bridge/party_codec.py) · [party_link.py](tools/lan_bridge/party_link.py) · [private_lobby.py](tools/lan_bridge/private_lobby.py) | Découverte, relais et classification / Discovery, relay and classification |
+| [Measure-KinoPair.ps1](tools/Measure-KinoPair.ps1) · [receive_observer.cpp](tools/lan_bridge/receive_observer.cpp) · [observe_invitation.py](tools/lan_bridge/observe_invitation.py) | Compteurs réseau et lectures / Network counters and application reads |
+| [package.py](tools/lan_bridge/package.py) · [tests Python et C++](tests/lan_bridge) · [tests PowerShell](tests/installer) | Archive de diagnostic et tests / Diagnostic archive and tests |
 
-[MIT](LICENSE) · [T5 Zombies Resume](https://github.com/GabGaabS/T5-Zombies-Resume)
+**Confidentialité.** Utiliser un LAN privé de confiance. Certaines options de diagnostic créent des fichiers locaux sensibles. Les outils facultatifs de transfert de journaux sont exclus du paquet de diagnostic. [Partager un résultat](https://github.com/GabGaabS/BO1-Zombies-LAN-Bridge/issues/new?template=lan-result.md) avec les versions, les étapes et les compteurs anonymisés uniquement.
+
+**Privacy.** Use a trusted private LAN. Some diagnostics create sensitive local files. Optional log transfer helpers are excluded from the diagnostic archive. [Report results](https://github.com/GabGaabS/BO1-Zombies-LAN-Bridge/issues/new?template=lan-result.md) with versions, steps and anonymized counts only. Keep logs, traces, addresses, identities, session data and game assets private.
+
+## Notices
+
+La [version initiale du dépôt](https://github.com/GabGaabS/BO1-Zombies-LAN-Bridge/tree/49c0259646020c1ab3372d66f4e401dd6985cbc2) conserve sa notice [MIT](LICENSE). Les sources et notes importées de [T5 Zombies Resume](https://github.com/GabGaabS/T5-Zombies-Resume) conservent leur notice [MITNC-1.0](LICENSE-MITNC).
+
+The original snapshot retains its MIT notice. The imported T5 Zombies Resume materials retain their separate MITNC-1.0 notice.

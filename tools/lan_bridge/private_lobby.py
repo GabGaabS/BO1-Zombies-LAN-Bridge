@@ -152,7 +152,7 @@ def ssh_route(device, expected_pc):
 
 def relay_session(endpoint, source, first, deadline, *, headers=False, local_interface=False,
                   extended_trial=False, lan_host=False, lan_game_port=False, ssh_device=None,
-                  owner_check=None, allow_retries=False):
+                  owner_check=None, allow_retries=False, observer_socket=None):
     """Keep one UDP mapping. Forward opaque data only to the two original peers."""
     if allow_retries and (owner_check is None or not headers or extended_trial or ssh_device is not None
                           or local_interface or lan_host):
@@ -176,7 +176,7 @@ def relay_session(endpoint, source, first, deadline, *, headers=False, local_int
         transport = stats["transport"] = {
             "path": "ssh" if ssh_device else "lan" if local_interface else "loopback",
             "console_received": 1, "host_received": 0,
-            "host_other_port": 0,
+            "host_other_port": 0, "lan_other_address": 0, "unexpected_client_port": 0,
             "initial_retries": 0, "other_before_reply": 0, "first_reply_rejected": 0,
             "console_duplicates": 0, "host_duplicates": 0,
         }
@@ -185,7 +185,7 @@ def relay_session(endpoint, source, first, deadline, *, headers=False, local_int
         if allow_retries:
             transport["forwarded_retries"] = 0
         if observe_local:
-            transport.update(other_ports={}, lan_returns={})
+            transport.update(other_ports={}, lan_returns={}, loopback_other_address=0)
             lan_address = endpoint.getsockname()[0]
 
     def count_port(bucket, peer_port):
@@ -213,7 +213,7 @@ def relay_session(endpoint, source, first, deadline, *, headers=False, local_int
             elapsed = round((time.perf_counter() - before) * 1000)
             stats["peak_check_ms"] = max(elapsed, stats.get("peak_check_ms", 0))
 
-    def record(data, direction, elapsed_ms):
+    def record(data, direction, sent_at):
         if extended_trial:
             stats["totals"][direction] += 1
             # Keep a contiguous prefix so the comparison never skips a turn.
@@ -221,6 +221,12 @@ def relay_session(endpoint, source, first, deadline, *, headers=False, local_int
                 return
         stats[direction].append(len(data))
         if headers:
+            elapsed_ms = round((sent_at - start) * 1000)
+            if transport is not None and direction == "to_pc":
+                timing = stats.setdefault("timing", {"first_send_delay_ms": elapsed_ms, "to_pc_ms": []})
+                offset = elapsed_ms - timing["first_send_delay_ms"]
+                timing["to_pc_ms"].append(offset)
+                timing.update(end_ms=offset, after_last_send_ms=0)
             row = describe_header(data, direction, elapsed_ms, previous.get(direction))
             stats.setdefault("headers", []).append(row)
             previous[direction] = data
@@ -243,7 +249,22 @@ def relay_session(endpoint, source, first, deadline, *, headers=False, local_int
             host = (pc, port)
             stats["pc_route"] = "ssh_peer"
 
-    channel = nullcontext(endpoint) if local_interface else socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    if observer_socket is not None:
+        if (not allow_retries or not observe_local or observer_socket is endpoint or
+                observer_socket.family != socket.AF_INET or observer_socket.type != socket.SOCK_DGRAM):
+            raise ValueError("observer requires a separate checked loopback socket")
+        ip, reserved_port = observer_socket.getsockname()
+        if ip != "127.0.0.1" or not 1024 <= reserved_port <= 65535:
+            raise ValueError("unusable observer source")
+        try:
+            observer_socket.getpeername()
+        except OSError:
+            pass
+        else:
+            raise ValueError("observer requires unconnected UDP to see other source ports")
+        channel = nullcontext(observer_socket)
+    else:
+        channel = nullcontext(endpoint) if local_interface else socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     with channel as native:
         if local_interface:
             readers = [endpoint]
@@ -253,9 +274,10 @@ def relay_session(endpoint, source, first, deadline, *, headers=False, local_int
         elif observe_local:
             # A connected UDP socket hides replies sent from a different port.
             host = ("127.0.0.1", port)
-            if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
-                native.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-            native.bind(("127.0.0.1", 0))
+            if observer_socket is None:
+                if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                    native.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+                native.bind(("127.0.0.1", 0))
             readers = [native, endpoint]
 
             def to_host(data):
@@ -265,16 +287,27 @@ def relay_session(endpoint, source, first, deadline, *, headers=False, local_int
             readers = [native, endpoint]
             to_host = native.send
         check_owner()
+        if observer_socket is not None and select.select([native], [], [], 0)[0]:
+            raise ValueError("reserved socket received data before the first send")
         if time.monotonic() >= end:
             return {**stats, "stop": "expired"}
         to_host(first)
-        record(first, "to_pc", 0)
+        # Timestamp completed writes in the checked trial. Keep the legacy
+        # diagnostic clock on other paths.
+        record(first, "to_pc", time.monotonic() if transport is not None else start)
         for _ in range(75000 if extended_trial else 64):
             retry = False
             timeout = end - time.monotonic()
             if timeout <= 0:
                 return {**stats, "stop": "duration"}
             ready, _, _ = select.select(readers, [], [], timeout)
+            if "timing" in stats:
+                # Time spent checking ownership after the last poll cannot
+                # establish that no reply was waiting on either socket.
+                timing = stats["timing"]
+                elapsed_ms = round((min(time.monotonic(), end) - start) * 1000)
+                timing["end_ms"] = elapsed_ms - timing["first_send_delay_ms"]
+                timing["after_last_send_ms"] = timing["end_ms"] - timing["to_pc_ms"][-1]
             if not ready:
                 return {**stats, "stop": "duration"}
             if observe_local and native in ready:
@@ -286,6 +319,8 @@ def relay_session(endpoint, source, first, deadline, *, headers=False, local_int
                     if peer[0] == host[0]:
                         transport["host_other_port"] += 1
                         count_port("other_ports", peer[1])
+                    else:
+                        transport["loopback_other_address"] += 1
                     continue
                 from_host = True
             elif not local_interface and native in ready:
@@ -296,10 +331,15 @@ def relay_session(endpoint, source, first, deadline, *, headers=False, local_int
                 from_host = local_interface and peer == host
                 if not from_host:
                     if peer != source:
-                        if transport is not None and local_interface and peer[0] == host[0]:
-                            transport["host_other_port"] += 1
-                        if observe_local and peer[0] == lan_address:
-                            count_port("lan_returns", peer[1])
+                        if transport is not None:
+                            if peer[0] == source[0]:
+                                transport["unexpected_client_port"] += 1
+                            elif local_interface and peer[0] == host[0]:
+                                transport["host_other_port"] += 1
+                            elif observe_local and peer[0] == lan_address:
+                                count_port("lan_returns", peer[1])
+                            else:
+                                transport["lan_other_address"] += 1
                         continue
                     if transport is not None:
                         received("console", data)
@@ -359,7 +399,7 @@ def relay_session(endpoint, source, first, deadline, *, headers=False, local_int
                 to_host(data)
                 if retry:
                     transport["forwarded_retries"] += 1
-            record(data, direction, round((now - start) * 1000))
+            record(data, direction, time.monotonic() if transport is not None else now)
     return stats
 
 

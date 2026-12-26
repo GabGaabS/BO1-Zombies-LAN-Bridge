@@ -308,12 +308,16 @@ def main(argv=None):
     mode.add_argument("--search-probe", action="store_true", help="Profil isolé de recherche avec F7")
     mode.add_argument("--party", action="store_true", help="Navigateur LAN expérimental sur profil séparé")
     mode.add_argument("--pack-portable", type=Path, help="Créer un nouveau ZIP du navigateur pour le portable")
+    parser.add_argument("--with-counter", action="store_true",
+                        help="Inclure Kino-Compteur.cmd dans le ZIP pour lire la dernière recherche en local.")
     parser.add_argument("--from-lobby", action="store_true",
                         help="Pack portable expérimental. Ouvrir la recherche depuis le salon créé sur ce PC.")
     parser.add_argument("--game", type=Path, default=GAME, help="Dossier contenant BlackOps.exe")
     args = parser.parse_args(argv)
     if args.from_lobby and not args.pack_portable:
         parser.error("--from-lobby exige --pack-portable")
+    if args.with_counter and not args.pack_portable:
+        parser.error("--with-counter exige --pack-portable")
     if args.interactive_console and not (args.launch and args.party):
         parser.error("--interactive-console exige --launch --party")
     if args.wsl_start and not (args.launch and args.party):
@@ -326,7 +330,7 @@ def main(argv=None):
         else:
             from portable import build_pack
         build_pack(args.pack_portable, build.build(party=True),
-                   *profile_files(party=True, from_lobby=args.from_lobby))
+                   *profile_files(party=True, from_lobby=args.from_lobby), with_counter=args.with_counter)
         return 0
     if os.name != "nt":
         parser.error("Le lanceur nécessite Windows.")
